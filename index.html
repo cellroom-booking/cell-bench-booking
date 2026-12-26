@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>细胞房超净台预约</title>
-    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles.css?v=edit1" />
   </head>
   <body>
     <header class="app-header">
@@ -134,6 +134,7 @@
           </div>
         </div>
 
+        <p id="sharingNotice" role="status"></p>
         <div class="time-axis" aria-hidden="true">
           <span>00:00</span>
           <span>03:00</span>
@@ -170,14 +171,38 @@
           <strong class="booking-time"></strong>
           <span class="booking-person"></span>
         </div>
-        <button class="icon-button delete-booking" type="button" title="删除预约" aria-label="删除预约">
-          <span aria-hidden="true">×</span>
-        </button>
+        <div class="booking-actions">
+          <button class="ghost-button edit-booking" type="button">修改时间</button>
+          <button class="icon-button delete-booking" type="button" title="删除预约" aria-label="删除预约">
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
       </div>
     </template>
 
+    <dialog id="editDialog" aria-labelledby="editTitle" aria-describedby="editSummary">
+      <form id="editForm">
+        <h2 id="editTitle">修改预约时间</h2>
+        <div class="edit-summary" id="editSummary">
+          <strong id="editBench"></strong>
+          <p id="editOriginal"></p>
+        </div>
+        <div class="time-row">
+          <label>开始时间<input id="editStart" type="time" step="60" required /></label>
+          <label>结束时间<input id="editEnd" type="time" step="60" required /></label>
+        </div>
+        <button id="finishNow" type="button" class="ghost-button">现在结束</button>
+        <p id="editMessage" class="form-message" role="status"></p>
+        <div class="edit-actions">
+          <button id="cancelEdit" type="button" class="ghost-button">取消</button>
+          <button id="saveEdit" type="submit" class="primary-button">保存修改</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="scheduleNotice" role="status" aria-live="polite"></div>
+
     <script src="./vendor/supabase-js-2.107.0.min.js"></script>
     <script src="./config.js"></script>
-    <script src="./app.js"></script>
+    <script src="./app.js?v=edit1"></script>
   </body>
 </html>
