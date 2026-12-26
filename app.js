@@ -266,6 +266,7 @@ function setActiveDate(nextDate, options = {}) {
   if (previousDate !== selectedDate) {
     expandedBenches.clear();
     clearQuickDuration(true);
+    elements.scheduleNotice.textContent = "";
   }
   elements.bookingDate.min = getBeijingDate();
   elements.bookingDate.value = selectedDate;
@@ -922,6 +923,45 @@ function occupiedBenchIds(startMinutes, endMinutes) {
   ).map((item) => item.benchId));
 }
 
+function nextZoneOpening(zoneBenches, from, duration, step) {
+  let earliest = null;
+  for (const bench of zoneBenches) {
+    const rows = bookings
+      .filter((item) => item.date === selectedDate && item.benchId === bench.id)
+      .sort(compareBookings);
+    let candidate = from;
+    let until = DAY_END;
+    for (const row of rows) {
+      const end = timeToMinutes(row.end);
+      if (end <= candidate) continue;
+      const start = timeToMinutes(row.start);
+      if (candidate + duration <= start) {
+        until = start;
+        break;
+      }
+      // Advance past each conflict, including back-to-back bookings on this bench.
+      candidate = Math.ceil(end / step) * step;
+    }
+    if (candidate + duration > DAY_END) continue;
+    if (!earliest || candidate < earliest.start || (candidate === earliest.start && until > earliest.until)) {
+      earliest = { start: candidate, until };
+    }
+  }
+  return earliest;
+}
+
+function nextOpeningLabel(zoneBenches, current, now, start, end) {
+  // Today shows actual downtime to the minute. Advance bookings use the form's half-hour grid.
+  const opening = current
+    ? nextZoneOpening(zoneBenches, timeToMinutes(beijingMinute(now)), 1, 1)
+    : nextZoneOpening(zoneBenches, timeToMinutes(start), timeToMinutes(end) - timeToMinutes(start), 30);
+  if (!opening) return current ? "今日已满" : "无后续时段";
+  const time = minutesToTime(opening.start);
+  if (!current) return `${time} 可约`;
+  const minutes = opening.until - opening.start;
+  return minutes < 30 ? `${time} 空 ${minutes} 分钟` : `${time} 起空闲`;
+}
+
 function updateZoneAvailability() {
   const state = elements.scheduleGrid.dataset.connection;
   const synced = state === "online" && loadedDate === selectedDate;
@@ -946,7 +986,7 @@ function updateZoneAvailability() {
     const zone = button.dataset.zone;
     const zoneBenches = getZoneBenches(zone);
     const total = zoneBenches.length;
-    const status = button.querySelector("span");
+    const status = button.querySelector(".zone-count");
     let availability = "unknown";
     let label = `共 ${total} 台`;
     if (!synced) {
@@ -966,6 +1006,9 @@ function updateZoneAvailability() {
     }
     button.dataset.availability = availability;
     status.textContent = label;
+    button.querySelector(".zone-opening").textContent = availability === "full"
+      ? nextOpeningLabel(zoneBenches, current, now, start, end)
+      : "";
   });
 }
 

@@ -122,12 +122,13 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 }
 #zoneSwitch button {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  min-height: 42px;
+  gap: 1px;
+  min-height: 44px;
   min-width: 126px;
-  padding: 0 10px;
+  padding: 5px 10px;
   transition: filter .15s ease;
   background: #edf0ef;
   color: #465350;
@@ -135,13 +136,16 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
   font-weight: 700;
   white-space: nowrap;
 }
-#zoneSwitch span { font-size: 13px; font-weight: 600; }
+.zone-heading { display: flex; align-items: center; gap: 6px; line-height: 1.25; }
+.zone-count { font-size: 13px; font-weight: 600; }
+.zone-opening { font-size: 13px; line-height: 1.3; font-weight: 600; }
+.zone-opening:empty { display: none; }
 #zoneSwitch [data-availability=free] { background: #1c7959; color: white; }
 #zoneSwitch [data-availability=full] { background: #c33d34; color: white; }
 #zoneSwitch [aria-pressed=true] { background: #d8dfdc; }
 #zoneSwitch [aria-pressed=true][data-availability=free] { background: #095c42; }
 #zoneSwitch [aria-pressed=true][data-availability=full] { background: #a02721; }
-#zoneSwitch [aria-pressed=true]::before {
+#zoneSwitch [aria-pressed=true] .zone-heading::before {
   content: "";
   width: 5px;
   height: 10px;
@@ -342,7 +346,8 @@ dialog::backdrop { background: rgba(19,35,28,.45); }
   .expanded .day-track { display: grid; grid-column: 1 / -1; grid-row: 2; padding: 8px 4px 12px; }
 }
 @media (min-width: 981px) and (max-width: 1099px) {
-  #zoneSwitch button { min-width: 115px; padding: 0 6px; gap: 5px; }
+  #zoneSwitch button { min-width: 115px; padding-inline: 6px; }
+  .zone-heading { gap: 5px; }
   #dayShortcuts button { padding-inline: 8px; }
 }
 @media (max-width: 980px) {
