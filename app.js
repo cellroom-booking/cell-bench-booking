@@ -474,8 +474,16 @@ async function subscribeToRealtime() {
   channel.subscribe((status) => {
     if (channel !== realtimeChannel) return;
     if (status === "SUBSCRIBED") {
+      const resumed = realtimeStatus === "disconnected";
       realtimeStatus = "connected";
       clearReconnectTimer();
+      // An automatic channel rejoin can miss bookings made during the outage.
+      if (resumed) {
+        syncFailed = true;
+        setStorageState("同步中", "loading");
+        refreshOnReturn();
+        return;
+      }
       updateSharedState();
     } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
       realtimeStatus = "disconnected";
@@ -880,12 +888,11 @@ function render() {
   const waiting = dataMode === "loading" || (dataMode === "supabase" && loadedDate !== selectedDate);
   const now = timeToMinutes(beijingMinute());
   updateQuickDuration();
-  const slotAvailability = getSlotAvailability(dayBookings);
   const chosenStart = selectedStartTime();
   const chosenEnd = calculateEndTime(chosenStart, elements.durationSelect.value);
+  const slotAvailability = getSlotAvailability(chosenStart, chosenEnd);
 
-  const activeCount = new Set(dayBookings.filter((item) => bookingPhase(item) === "active").map((item) => item.benchId)).size;
-  elements.currentCounts.textContent = today && !waiting ? `空闲 ${getZoneBenches().length - activeCount} 台 · 使用中 ${activeCount} 台` : "";
+  updateZoneAvailability();
   elements.copyDayButton.disabled = waiting;
   elements.daySummary.textContent = waiting ? "共享数据待同步" : `共 ${dayBookings.length} 条预约`;
   elements.freeCount.textContent = waiting ? "–" : slotAvailability.countText;
@@ -909,10 +916,60 @@ function getVisibleBenches() {
   return getZoneBenches().filter((bench) => selectedBenchFilter === "all" || bench.id === selectedBenchFilter);
 }
 
-function getSlotAvailability(dayBookings) {
+function occupiedBenchIds(startMinutes, endMinutes) {
+  return new Set(bookings.filter((item) =>
+    item.date === selectedDate && startMinutes < timeToMinutes(item.end) && endMinutes > timeToMinutes(item.start)
+  ).map((item) => item.benchId));
+}
+
+function updateZoneAvailability() {
+  const state = elements.scheduleGrid.dataset.connection;
+  const synced = state === "online" && loadedDate === selectedDate;
+  elements.currentCounts.hidden = !synced;
+  const now = new Date();
+  const today = getBeijingDate(now);
+  const current = selectedDate === today;
   const start = selectedStartTime();
   const end = calculateEndTime(start, elements.durationSelect.value);
+  const futureSlot = selectedDate > today && start && end && end > start && timeToMinutes(end) <= DAY_END;
 
+  // Count both zones from the same snapshot, even when the list is filtered to one bench.
+  let occupied;
+  if (current) {
+    occupied = new Set(bookings.filter((item) => bookingPhase(item, now) === "active").map((item) => item.benchId));
+  } else if (futureSlot) {
+    occupied = occupiedBenchIds(timeToMinutes(start), timeToMinutes(end));
+  }
+
+  elements.currentCounts.textContent = futureSlot ? `所选时段 ${start}–${end}` : "";
+  elements.zoneButtons.forEach((button) => {
+    const zone = button.dataset.zone;
+    const zoneBenches = getZoneBenches(zone);
+    const total = zoneBenches.length;
+    const status = button.querySelector("span");
+    let availability = "unknown";
+    let label = `共 ${total} 台`;
+    if (!synced) {
+      label = state === "error" || state === "local" ? "未同步" : "待同步";
+    } else if (selectedDate > today && !futureSlot) {
+      label = "时段无效";
+    }
+    if (occupied) {
+      const free = zoneBenches.filter((bench) => !occupied.has(bench.id)).length;
+      if (synced) {
+        label = `${current ? "空闲" : "可约"} ${free}/${total}`;
+        availability = free === 0 ? "full" : "free";
+      }
+      if (current && zone === selectedZone) {
+        elements.currentCounts.textContent = `空闲 ${free} 台 · 使用中 ${total - free} 台`;
+      }
+    }
+    button.dataset.availability = availability;
+    status.textContent = label;
+  });
+}
+
+function getSlotAvailability(start, end) {
   if (!start || !end) {
     return { countText: "-", message: selectedDate === getBeijingDate() ? "今天已无可预约时段" : "选择开始时间和使用时长后显示" };
   }
@@ -932,17 +989,8 @@ function getSlotAvailability(dayBookings) {
     return { countText: "0", message: "所选时长超出当天，请缩短时长" };
   }
 
-  const freeBenches = getZoneBenches().filter((bench) => {
-    return !dayBookings.some((booking) => {
-      if (booking.benchId !== bench.id) {
-        return false;
-      }
-
-      const existingStart = timeToMinutes(booking.start);
-      const existingEnd = timeToMinutes(booking.end);
-      return startMinutes < existingEnd && endMinutes > existingStart;
-    });
-  });
+  const occupied = occupiedBenchIds(startMinutes, endMinutes);
+  const freeBenches = getZoneBenches().filter((bench) => !occupied.has(bench.id));
 
   if (freeBenches.length === 0) {
     return { countText: "0", message: `${start}-${end} 全部已占用` };
@@ -2470,7 +2518,7 @@ function formatCreatedAt(value) {
 
 function setStorageState(text, state) {
   elements.scheduleGrid.dataset.connection = state;
-  elements.currentCounts.hidden = state === "loading" || state === "error" || (state === "local" && hasSupabaseConfig());
+  updateZoneAvailability();
   elements.storageState.textContent = text;
   elements.storageState.className = `storage-pill ${state}`;
   const notices = {

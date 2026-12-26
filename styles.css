@@ -118,24 +118,39 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 #zoneSwitch {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  padding: 3px;
-  background: #eef2f0;
-  border-radius: var(--radius);
+  gap: 7px;
 }
 #zoneSwitch button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 0 14px;
-  color: #465f56;
-  border-radius: 7px;
+  gap: 6px;
+  min-height: 42px;
+  min-width: 126px;
+  padding: 0 10px;
+  transition: filter .15s ease;
+  background: #edf0ef;
+  color: #465350;
+  border-radius: 8px;
   font-weight: 700;
+  white-space: nowrap;
 }
-#zoneSwitch span { font-size: 13px; font-weight: 500; }
-#zoneSwitch button:hover { background: #e2eae6; }
-#zoneSwitch [aria-pressed=true], #zoneSwitch [aria-pressed=true]:hover { background: var(--green); color: white; }
+#zoneSwitch span { font-size: 13px; font-weight: 600; }
+#zoneSwitch [data-availability=free] { background: #1c7959; color: white; }
+#zoneSwitch [data-availability=full] { background: #c33d34; color: white; }
+#zoneSwitch [aria-pressed=true] { background: #d8dfdc; }
+#zoneSwitch [aria-pressed=true][data-availability=free] { background: #095c42; }
+#zoneSwitch [aria-pressed=true][data-availability=full] { background: #a02721; }
+#zoneSwitch [aria-pressed=true]::before {
+  content: "";
+  width: 5px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+  margin-right: 2px;
+}
+#zoneSwitch button:enabled:hover { filter: brightness(.94); }
 .schedule-controls { display: flex; gap: 10px; align-items: center; }
 #dayShortcuts { display: flex; padding: 3px; background: #eef2f0; border-radius: var(--radius); }
 #dayShortcuts button { padding: 0 15px; min-height: 34px; font-size: 14px; border-radius: 7px; color: #4c635b; }
@@ -325,6 +340,10 @@ dialog::backdrop { background: rgba(19,35,28,.45); }
   .bench-heading { grid-template-columns: minmax(0, 1fr) 94px; gap: 0 12px; min-height: 80px; }
   .day-track { display: none; }
   .expanded .day-track { display: grid; grid-column: 1 / -1; grid-row: 2; padding: 8px 4px 12px; }
+}
+@media (min-width: 981px) and (max-width: 1099px) {
+  #zoneSwitch button { min-width: 115px; padding: 0 6px; gap: 5px; }
+  #dayShortcuts button { padding-inline: 8px; }
 }
 @media (max-width: 980px) {
   .app-shell { grid-template-columns: minmax(0, 1fr); max-width: 790px; gap: 14px; padding-top: 16px; }
