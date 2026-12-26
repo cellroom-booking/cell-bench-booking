@@ -1,5 +1,7 @@
 const STORAGE_KEY = "cellBenchBookings.v2";
 const NAME_KEY = "cellBenchLastName.v1";
+const ZONE_KEY = "cellBenchZone.v1";
+const zoneLabels = { east: "东区", west: "西区", all: "东西两区" };
 const expandedBenches = new Set();
 const TABLE_NAME = "bookings";
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -19,18 +21,19 @@ const XLSX_STYLE = {
 };
 
 const benches = [
+  { id: "east-window", room: "东区细胞房", position: "靠窗", color: "#2d7f89" },
+  { id: "east-wall", room: "东区细胞房", position: "靠墙", color: "#986330" },
   { id: "west-1-inside", room: "西区细胞房1", position: "里面", color: "#1f7a5c" },
   { id: "west-1-outside", room: "西区细胞房1", position: "外面", color: "#315c9d" },
   { id: "west-2-inside", room: "西区细胞房2", position: "里面", color: "#8a5a12" },
   { id: "west-2-outside", room: "西区细胞房2", position: "外面", color: "#7b3f98" },
-  { id: "east-window", room: "东区细胞房", position: "靠窗", color: "#2d7f89" },
-  { id: "east-wall", room: "东区细胞房", position: "靠墙", color: "#986330" },
 ];
 
 let bookings = [];
 let selectedDate = DEFAULT_DATE;
 let lastKnownBeijingDate = DEFAULT_DATE;
 let autoFollowToday = true;
+let selectedZone = "east";
 let selectedBenchFilter = "all";
 let dataMode = "loading";
 let supabaseClient = null;
@@ -53,6 +56,10 @@ const elements = {
   viewDate: document.querySelector("#viewDate"),
   benchSelect: document.querySelector("#benchSelect"),
   benchFilter: document.querySelector("#benchFilter"),
+  zoneButtons: document.querySelectorAll("#zoneSwitch button"),
+  benchTotal: document.querySelector("#benchTotal"),
+  formTitle: document.querySelector("#formTitle"),
+  goToForm: document.querySelector("#goToForm"),
   personInput: document.querySelector("#personInput"),
   startTime: document.querySelector("#startTime"),
   durationSelect: document.querySelector("#durationSelect"),
@@ -70,6 +77,7 @@ const elements = {
   freeBenchList: document.querySelector("#freeBenchList"),
   daySummary: document.querySelector("#daySummary"),
   copyDayButton: document.querySelector("#copyDayButton"),
+  exportZone: document.querySelector("#exportZone"),
   exportStartDate: document.querySelector("#exportStartDate"),
   exportEndDate: document.querySelector("#exportEndDate"),
   exportStartTime: document.querySelector("#exportStartTime"),
@@ -100,10 +108,14 @@ init();
 async function init() {
   try {
     elements.personInput.value = (localStorage.getItem(NAME_KEY) || "").slice(0, 40);
+    if (localStorage.getItem(ZONE_KEY) === "west") selectedZone = "west";
   } catch {
     // The shared schedule can still be used with browser storage disabled.
   }
   fillBenchOptions();
+  elements.zoneButtons.forEach((button) => {
+    button.addEventListener("click", () => changeZone(button.dataset.zone));
+  });
   fillStartTimeOptions();
   setActiveDate(selectedDate, { syncExport: true, forceStart: true });
   elements.form.addEventListener("submit", handleSubmit);
@@ -130,10 +142,11 @@ async function init() {
   });
   document.querySelector("#statsButton").addEventListener("click", () => {
     clearExportMessage();
+    elements.exportZone.value = selectedZone;
     elements.statsDialog.showModal();
   });
   document.querySelector("#closeStats").addEventListener("click", () => elements.statsDialog.close());
-  document.querySelector("#goToForm").addEventListener("click", focusBookingForm);
+  elements.goToForm.addEventListener("click", focusBookingForm);
   document.querySelector("#backToSchedule").addEventListener("click", () => {
     document.querySelector(".schedule-panel").scrollIntoView({ block: "start" });
   });
@@ -570,7 +583,7 @@ function handleRealtimePayload(payload) {
     const original = bookings.find((item) => item.id === nextBooking.id);
     upsertBooking(nextBooking);
     if (original && original.end > nextBooking.end && original.start === nextBooking.start) {
-      const bench = benches.find((item) => item.id === nextBooking.benchId);
+      const bench = getZoneBenches().find((item) => item.id === nextBooking.benchId);
       if (bench) {
         showScheduleNotice(`${bench.room} ${bench.position} · ${nextBooking.end}–${original.end} 已释放`);
       }
@@ -606,7 +619,43 @@ function saveLocalBookings(nextBookings = bookings) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(nextBookings));
 }
 
+// Keep both zones in the shared snapshot so switching is immediate and subscribed reminders stay active.
+function getZoneBenches(zone = selectedZone) {
+  return zone === "all" ? benches : benches.filter((bench) => bench.id.startsWith(zone + "-"));
+}
+
+function getDayBookings() {
+  const ids = new Set(getZoneBenches().map((bench) => bench.id));
+  return bookings.filter((item) => item.date === selectedDate && ids.has(item.benchId)).sort(compareBookings);
+}
+
+function changeZone(zone) {
+  if (zone === selectedZone) return;
+  selectedZone = zone;
+  try {
+    localStorage.setItem(ZONE_KEY, zone);
+  } catch {
+    // A blocked storage preference should not prevent switching.
+  }
+  selectedBenchFilter = "all";
+  expandedBenches.clear();
+  clearQuickDuration(true);
+  clearMessage();
+  elements.scheduleNotice.textContent = "";
+  fillBenchOptions();
+  render();
+}
+
 function fillBenchOptions() {
+  const zoneBenches = getZoneBenches();
+  const label = zoneLabels[selectedZone];
+  elements.zoneButtons.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.zone === selectedZone));
+  });
+  elements.formTitle.textContent = `新增预约 · ${label}`;
+  elements.goToForm.textContent = `预约${label}细胞台`;
+  elements.benchTotal.textContent = zoneBenches.length;
+  elements.copyDayButton.title = `复制${label}当天预约`;
   elements.benchSelect.innerHTML = "";
   elements.benchFilter.innerHTML = "";
 
@@ -615,7 +664,7 @@ function fillBenchOptions() {
   allOption.textContent = "全部细胞台";
   elements.benchFilter.append(allOption);
 
-  benches.forEach((bench) => {
+  zoneBenches.forEach((bench) => {
     const option = document.createElement("option");
     option.value = bench.id;
     option.textContent = `${bench.room} ${bench.position}`;
@@ -662,6 +711,7 @@ async function handleSubmit(event) {
   const warning = sharingWarning();
   if (warning && !window.confirm(warning)) return;
   setBusy(true);
+  elements.zoneButtons.forEach((button) => { button.disabled = true; });
   try {
     const result = await saveNewBooking(nextBooking, Boolean(warning));
     if (!result.ok) {
@@ -679,6 +729,7 @@ async function handleSubmit(event) {
     return;
   } finally {
     setBusy(false);
+    elements.zoneButtons.forEach((button) => { button.disabled = false; });
   }
 
   if (selectedDate === nextBooking.date) {
@@ -814,13 +865,16 @@ async function changeDate(nextDate) {
 
 function handleBenchFilterChange(event) {
   selectedBenchFilter = event.target.value || "all";
+  if (selectedBenchFilter !== "all" && selectedBenchFilter !== elements.benchSelect.value) {
+    clearQuickDuration(true);
+    elements.benchSelect.value = selectedBenchFilter;
+    clearMessage();
+  }
   render();
 }
 
 function render() {
-  const dayBookings = bookings
-    .filter((item) => item.date === selectedDate)
-    .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+  const dayBookings = getDayBookings();
   const visibleBenches = getVisibleBenches();
   const today = selectedDate === getBeijingDate();
   const waiting = dataMode === "loading" || (dataMode === "supabase" && loadedDate !== selectedDate);
@@ -831,7 +885,8 @@ function render() {
   const chosenEnd = calculateEndTime(chosenStart, elements.durationSelect.value);
 
   const activeCount = new Set(dayBookings.filter((item) => bookingPhase(item) === "active").map((item) => item.benchId)).size;
-  elements.currentCounts.textContent = today && !waiting ? `空闲 ${benches.length - activeCount} 台 · 使用中 ${activeCount} 台` : "";
+  elements.currentCounts.textContent = today && !waiting ? `空闲 ${getZoneBenches().length - activeCount} 台 · 使用中 ${activeCount} 台` : "";
+  elements.copyDayButton.disabled = waiting;
   elements.daySummary.textContent = waiting ? "共享数据待同步" : `共 ${dayBookings.length} 条预约`;
   elements.freeCount.textContent = waiting ? "–" : slotAvailability.countText;
   elements.freeBenchList.textContent = waiting ? "尚未获取这一天的共享预约。" : slotAvailability.message;
@@ -851,11 +906,7 @@ function updateExpandLabel() {
 }
 
 function getVisibleBenches() {
-  if (selectedBenchFilter === "all") {
-    return benches;
-  }
-
-  return benches.filter((bench) => bench.id === selectedBenchFilter);
+  return getZoneBenches().filter((bench) => selectedBenchFilter === "all" || bench.id === selectedBenchFilter);
 }
 
 function getSlotAvailability(dayBookings) {
@@ -881,7 +932,7 @@ function getSlotAvailability(dayBookings) {
     return { countText: "0", message: "所选时长超出当天，请缩短时长" };
   }
 
-  const freeBenches = benches.filter((bench) => {
+  const freeBenches = getZoneBenches().filter((bench) => {
     return !dayBookings.some((booking) => {
       if (booking.benchId !== bench.id) {
         return false;
@@ -1241,17 +1292,10 @@ async function handleEditSubmit(event) {
 }
 
 async function copyCurrentDay() {
-  const dayBookings = bookings
-    .filter((item) => item.date === selectedDate)
-    .sort((a, b) => {
-      if (a.benchId === b.benchId) {
-        return timeToMinutes(a.start) - timeToMinutes(b.start);
-      }
-      return benches.findIndex((bench) => bench.id === a.benchId) - benches.findIndex((bench) => bench.id === b.benchId);
-    });
-
-  const lines = ["细胞房超净台预约", formatDate(selectedDate), ""];
-  benches.forEach((bench) => {
+  const dayBookings = getDayBookings();
+  const label = zoneLabels[selectedZone];
+  const lines = [`${label}细胞房超净台预约`, formatDate(selectedDate), ""];
+  getZoneBenches().forEach((bench) => {
     const items = dayBookings.filter((item) => item.benchId === bench.id);
     lines.push(`${bench.room} ${bench.position}`);
     if (items.length === 0) {
@@ -1265,7 +1309,7 @@ async function copyCurrentDay() {
   const text = lines.join("\n").trim();
   try {
     await navigator.clipboard.writeText(text);
-    showScheduleNotice("已复制当天预约表。");
+    showScheduleNotice(`已复制${label}当天预约表。`);
   } catch (error) {
     console.warn("Clipboard failed", error);
     showScheduleNotice("浏览器未允许复制，请手动选中页面内容复制。");
@@ -1348,16 +1392,18 @@ function getExportRange() {
     return { ok: false, message: "结束时间必须晚于开始时间。" };
   }
 
-  return { ok: true, startDate, endDate, startTime, endTime };
+  return { ok: true, zone: elements.exportZone.value, startDate, endDate, startTime, endTime };
 }
 
 async function fetchExportBookings(range) {
   let sourceBookings = [];
+  const benchIds = getZoneBenches(range.zone).map((bench) => bench.id);
 
   if (dataMode === "supabase" && supabaseClient) {
     const { data, error } = await supabaseClient
       .from(TABLE_NAME)
       .select("id,bench_id,booking_date,start_time,end_time,person,created_at")
+      .in("bench_id", benchIds)
       .gte("booking_date", range.startDate)
       .lte("booking_date", range.endDate)
       .order("booking_date", { ascending: true })
@@ -1375,7 +1421,7 @@ async function fetchExportBookings(range) {
 
   return sourceBookings
     .filter((item) => {
-      return item.date >= range.startDate && item.date <= range.endDate && bookingOverlapsTimeRange(item, range);
+      return benchIds.includes(item.benchId) && item.date >= range.startDate && item.date <= range.endDate && bookingOverlapsTimeRange(item, range);
     })
     .sort(compareBookings);
 }
@@ -1443,7 +1489,7 @@ function buildExportWorkbookSheets(exportBookings, range) {
       autoFilterRow: 3,
       columnWidths: [16, 10, 22, 12, 12, 18, 18, 14],
       chart: {
-        title: "所选区间细胞台使用率",
+        title: `${zoneLabels[range.zone]}细胞台使用率`,
         seriesName: "统计窗口使用率",
         categoryColumn: 3,
         valueColumn: 7,
@@ -1497,7 +1543,7 @@ function buildPeriodUtilizationRows(exportBookings, range, options = {}) {
 
   rows.push(["细胞房", "位置", "细胞台", "使用分钟", "使用小时", "统计窗口可用分钟", "统计窗口使用率", "全天使用率"]);
 
-  benches.forEach((bench) => {
+  getZoneBenches(range.zone).forEach((bench) => {
     const usedMinutes = usageMap.get(bench.id) || 0;
     rows.push(
       buildUtilizationDataRow({
@@ -1521,7 +1567,7 @@ function buildUtilizationRows(exportBookings, range, options = {}) {
   const windowMinutes = getExportEndMinutes(range) - getExportStartMinutes(range);
 
   getDateRange(range.startDate, range.endDate).forEach((date) => {
-    benches.forEach((bench) => {
+    getZoneBenches(range.zone).forEach((bench) => {
       const usedMinutes = usageMap.get(buildUsageKey(date, bench.id)) || 0;
       rows.push(
         buildUtilizationDataRow({
@@ -1647,7 +1693,7 @@ function buildCsvFileName(range) {
 function buildExportBaseName(range) {
   const startTime = range.startTime.replace(":", "");
   const endTime = range.endTime.replace(":", "");
-  return `cell-bench-bookings_${range.startDate}_${range.endDate}_${startTime}-${endTime}`;
+  return `cell-bench-bookings_${zoneLabels[range.zone]}_${range.startDate}_${range.endDate}_${startTime}-${endTime}`;
 }
 
 function downloadXlsx(sheetNameOrSheets, rowsOrFileName, maybeFileName) {

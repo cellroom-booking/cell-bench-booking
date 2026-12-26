@@ -114,6 +114,28 @@ svg { display: block; width: 18px; height: 18px; fill: none; stroke: currentColo
 }
 .booking-panel { position: sticky; top: 16px; }
 .schedule-toolbar, .panel-title, .overview, .schedule-footer, .slot-summary { justify-content: space-between; }
+.schedule-toolbar { flex-wrap: wrap; }
+#zoneSwitch {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: 3px;
+  background: #eef2f0;
+  border-radius: var(--radius);
+}
+#zoneSwitch button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 14px;
+  color: #465f56;
+  border-radius: 7px;
+  font-weight: 700;
+}
+#zoneSwitch span { font-size: 13px; font-weight: 500; }
+#zoneSwitch button:hover { background: #e2eae6; }
+#zoneSwitch [aria-pressed=true], #zoneSwitch [aria-pressed=true]:hover { background: var(--green); color: white; }
 .schedule-controls { display: flex; gap: 10px; align-items: center; }
 #dayShortcuts { display: flex; padding: 3px; background: #eef2f0; border-radius: var(--radius); }
 #dayShortcuts button { padding: 0 15px; min-height: 34px; font-size: 14px; border-radius: 7px; color: #4c635b; }
@@ -234,7 +256,7 @@ input, select {
   grid-template-columns: repeat(2,minmax(0,1fr));
   gap: 12px;
 }
-.time-shortcuts button[hidden] + button { grid-column: 1 / -1; }
+.zone-field, .time-shortcuts button[hidden] + button { grid-column: 1 / -1; }
 #slotPreview { color: var(--green); font-size: 14px; font-weight: 600; }
 .form-message { font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
 .form-message:empty { display: none; }
@@ -320,7 +342,8 @@ dialog::backdrop { background: rgba(19,35,28,.45); }
   h1 { font-size: 21px; }
   .schedule-panel, .booking-panel { padding: 16px; }
   .booking-details { flex-direction: column; align-items: flex-start; gap: 3px; }
-  .schedule-toolbar h2 { display: none; }
+  #zoneSwitch { width: 100%; }
+  #zoneSwitch button { min-height: 40px; font-size: 16px; }
   .schedule-controls { width: 100%; justify-content: space-between; }
   .schedule-controls > * { flex: 1; }
   #dayShortcuts button { flex: 1; padding: 0 5px; }

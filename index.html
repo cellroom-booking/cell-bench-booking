@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>细胞房超净台预约</title>
-    <link rel="stylesheet" href="./styles.css?v=schedule2" />
+    <link rel="stylesheet" href="./styles.css?v=zones1" />
   </head>
   <body>
     <header class="app-header">
@@ -21,7 +21,7 @@
           </button>
         </div>
         <div class="header-actions" aria-label="页面操作">
-          <button class="ghost-button" id="copyDayButton" type="button" title="复制当前日期预约">
+          <button class="ghost-button" id="copyDayButton" type="button" title="复制本区当天预约">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M4 15V5a2 2 0 0 1 2-2h9"/></svg>
             <span>复制日程</span>
           </button>
@@ -34,9 +34,12 @@
     </header>
 
     <main class="app-shell">
-      <section class="schedule-panel" aria-labelledby="scheduleTitle">
+      <section class="schedule-panel" aria-label="细胞台安排">
         <div class="schedule-toolbar">
-          <h2 id="scheduleTitle">细胞台安排</h2>
+          <div id="zoneSwitch" role="group" aria-label="选择区域">
+            <button type="button" data-zone="east" aria-pressed="true">东区 <span>2 台</span></button>
+            <button type="button" data-zone="west" aria-pressed="false">西区 <span>4 台</span></button>
+          </div>
           <div class="schedule-controls">
             <div id="dayShortcuts" role="group" aria-label="快捷日期">
               <button type="button" data-day-offset="0">今天</button>
@@ -116,7 +119,7 @@
         <div class="quick-info">
           <div class="slot-summary">
             <span class="info-label">所选时段空闲</span>
-            <span><strong id="freeCount">0</strong> / 6 台</span>
+            <span><strong id="freeCount">0</strong> / <span id="benchTotal"></span> 台</span>
           </div>
           <span class="free-bench-list" id="freeBenchList">选择时间后显示</span>
         </div>
@@ -132,6 +135,14 @@
         </div>
         <p class="dialog-hint">选择统计日期和每天的时间范围，导出预约明细与使用率。Excel 还包含各台使用率图表。</p>
           <div class="export-grid">
+            <label class="zone-field">
+              统计区域
+              <select id="exportZone">
+                <option value="east">东区（2 台）</option>
+                <option value="west">西区（4 台）</option>
+                <option value="all">东西两区（6 台）</option>
+              </select>
+            </label>
             <label>
               开始日期
               <input id="exportStartDate" type="date" />
@@ -228,8 +239,8 @@
     </div>
     <script src="./vendor/supabase-js-2.107.0.min.js"></script>
     <script src="./config.js"></script>
-    <script src="./reminders.js?v=schedule2"></script>
-    <script src="./undo.js?v=schedule2"></script>
-    <script src="./app.js?v=schedule2"></script>
+    <script src="./reminders.js?v=zones1"></script>
+    <script src="./undo.js?v=zones1"></script>
+    <script src="./app.js?v=zones1"></script>
   </body>
 </html>
