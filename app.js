@@ -1,4 +1,6 @@
 const STORAGE_KEY = "cellBenchBookings.v2";
+const NAME_KEY = "cellBenchLastName.v1";
+const expandedBenches = new Set();
 const TABLE_NAME = "bookings";
 const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DEFAULT_DATE = getBeijingDate();
@@ -30,7 +32,7 @@ let selectedDate = DEFAULT_DATE;
 let lastKnownBeijingDate = DEFAULT_DATE;
 let autoFollowToday = true;
 let selectedBenchFilter = "all";
-let dataMode = "local";
+let dataMode = "loading";
 let supabaseClient = null;
 let realtimeChannel = null;
 let refreshTimer = null;
@@ -40,6 +42,7 @@ let editingBooking = null;
 let finishOnSave = false;
 let editSaving = false;
 let bookingRevision = 0;
+let loadedDate = "";
 let remoteEditingAvailable = false;
 let realtimeStatus = "connecting";
 let syncFailed = false;
@@ -56,7 +59,13 @@ const elements = {
   formMessage: document.querySelector("#formMessage"),
   submitButton: document.querySelector("#submitButton"),
   scheduleGrid: document.querySelector("#scheduleGrid"),
-  bookingCount: document.querySelector("#bookingCount"),
+  currentCounts: document.querySelector("#currentCounts"),
+  lastSync: document.querySelector("#lastSync"),
+  refreshButton: document.querySelector("#refreshButton"),
+  dayShortcuts: document.querySelector("#dayShortcuts"),
+  expandAll: document.querySelector("#expandAll"),
+  statsDialog: document.querySelector("#statsDialog"),
+  slotPreview: document.querySelector("#slotPreview"),
   freeCount: document.querySelector("#freeCount"),
   freeBenchList: document.querySelector("#freeBenchList"),
   daySummary: document.querySelector("#daySummary"),
@@ -79,6 +88,7 @@ const elements = {
   editStart: document.querySelector("#editStart"),
   editEnd: document.querySelector("#editEnd"),
   finishNow: document.querySelector("#finishNow"),
+  extendBooking: document.querySelector("#extendBooking"),
   editMessage: document.querySelector("#editMessage"),
   cancelEdit: document.querySelector("#cancelEdit"),
   saveEdit: document.querySelector("#saveEdit"),
@@ -88,17 +98,45 @@ const elements = {
 init();
 
 async function init() {
+  try {
+    elements.personInput.value = (localStorage.getItem(NAME_KEY) || "").slice(0, 40);
+  } catch {
+    // The shared schedule can still be used with browser storage disabled.
+  }
   fillBenchOptions();
   fillStartTimeOptions();
   setActiveDate(selectedDate, { syncExport: true, forceStart: true });
   elements.form.addEventListener("submit", handleSubmit);
   elements.viewDate.addEventListener("change", handleDateChange);
   elements.bookingDate.addEventListener("change", handleDateChange);
-  elements.benchSelect.addEventListener("change", render);
-  elements.startTime.addEventListener("change", render);
-  elements.durationSelect.addEventListener("change", render);
+  elements.form.addEventListener("input", clearMessage);
+  [elements.benchSelect, elements.startTime, elements.durationSelect].forEach((field) => {
+    field.addEventListener("change", () => {
+      clearQuickDuration();
+      render();
+    });
+  });
   elements.benchFilter.addEventListener("change", handleBenchFilterChange);
   elements.copyDayButton.addEventListener("click", copyCurrentDay);
+  elements.dayShortcuts.querySelectorAll("button").forEach((button) => {
+    button.addEventListener("click", () => changeDate(dayFromToday(Number(button.dataset.dayOffset))));
+  });
+  elements.refreshButton.addEventListener("click", refreshSchedule);
+  elements.expandAll.addEventListener("click", () => {
+    const visible = getVisibleBenches();
+    const close = visible.every((bench) => expandedBenches.has(bench.id));
+    visible.forEach((bench) => close ? expandedBenches.delete(bench.id) : expandedBenches.add(bench.id));
+    render();
+  });
+  document.querySelector("#statsButton").addEventListener("click", () => {
+    clearExportMessage();
+    elements.statsDialog.showModal();
+  });
+  document.querySelector("#closeStats").addEventListener("click", () => elements.statsDialog.close());
+  document.querySelector("#goToForm").addEventListener("click", focusBookingForm);
+  document.querySelector("#backToSchedule").addEventListener("click", () => {
+    document.querySelector(".schedule-panel").scrollIntoView({ block: "start" });
+  });
   elements.exportButton.addEventListener("click", handleExport);
   elements.exportCsvButton.addEventListener("click", handleCsvExport);
   elements.editForm.addEventListener("submit", handleEditSubmit);
@@ -116,6 +154,17 @@ async function init() {
     finishOnSave = true;
     updateEditPreview();
   });
+  elements.extendBooking.addEventListener("click", () => {
+    if (!editingBooking || editSaving) return;
+    const proposed = timeToMinutes(editingBooking.end) + 30;
+    if (proposed > DAY_END) {
+      showEditMessage("延长 30 分钟会跨天，请手动调整结束时间。", "error");
+      return;
+    }
+    finishOnSave = false;
+    elements.editEnd.value = proposed === DAY_END ? "00:00" : minutesToTime(proposed);
+    updateEditPreview();
+  });
   window.addEventListener("storage", (event) => {
     if (dataMode === "local" && event.key === STORAGE_KEY) {
       bookings = loadLocalBookings();
@@ -123,6 +172,14 @@ async function init() {
     }
   });
   window.addEventListener("offline", updateSharedState);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      handleBeijingDateRollover();
+      syncStartTimeForActiveDate();
+      render();
+      if (dataMode === "supabase") refreshOnReturn();
+    }
+  });
   window.addEventListener("online", () => {
     if (dataMode === "supabase") {
       syncFailed = true;
@@ -133,8 +190,45 @@ async function init() {
 
   render();
   await startDataLayer();
+  initReminders();
   startPeriodicRefresh();
   render();
+}
+
+function dayFromToday(offset) {
+  return getBeijingDate(new Date(Date.now() + offset * 86400000));
+}
+
+function markSynced() {
+  const stamp = new Date(Date.now() + BEIJING_OFFSET_MS).toISOString();
+  elements.lastSync.textContent = `上次同步 ${stamp.slice(11, 19)}`;
+  elements.lastSync.title = `北京时间 ${stamp.slice(0, 10)} ${stamp.slice(11, 19)}`;
+}
+
+async function refreshSchedule() {
+  if (dataMode === "local" && hasSupabaseConfig()) {
+    window.location.reload();
+    return;
+  }
+  elements.refreshButton.disabled = true;
+  try {
+    handleBeijingDateRollover();
+    syncStartTimeForActiveDate();
+    if (dataMode === "supabase") {
+      await fetchRemoteBookings();
+      if (realtimeStatus === "disconnected") scheduleRealtimeReconnect();
+      showScheduleNotice("已刷新共享预约表。");
+    } else {
+      bookings = loadLocalBookings();
+      showScheduleNotice("仅刷新了本机记录。");
+    }
+    render();
+  } catch {
+    showScheduleNotice("刷新失败，请检查网络后重试。");
+    scheduleRealtimeReconnect();
+  } finally {
+    elements.refreshButton.disabled = false;
+  }
 }
 
 function getBeijingDate(now = new Date()) {
@@ -156,9 +250,14 @@ function bookingPhase(item, now = new Date()) {
 function setActiveDate(nextDate, options = {}) {
   const previousDate = selectedDate;
   selectedDate = nextDate || getBeijingDate();
+  if (previousDate !== selectedDate) {
+    expandedBenches.clear();
+    clearQuickDuration(true);
+  }
   elements.bookingDate.min = getBeijingDate();
   elements.bookingDate.value = selectedDate;
   elements.viewDate.value = selectedDate;
+  updateDayShortcuts();
 
   if (options.syncExport || (elements.exportStartDate.value === previousDate && elements.exportEndDate.value === previousDate)) {
     elements.exportStartDate.value = selectedDate;
@@ -166,6 +265,12 @@ function setActiveDate(nextDate, options = {}) {
   }
 
   syncStartTimeForActiveDate(options);
+}
+
+function updateDayShortcuts() {
+  elements.dayShortcuts.querySelectorAll("button").forEach((button) => {
+    button.setAttribute("aria-pressed", String(dayFromToday(Number(button.dataset.dayOffset)) === selectedDate));
+  });
 }
 
 function syncStartTimeForActiveDate(options = {}) {
@@ -187,7 +292,7 @@ function syncStartTimeForActiveDate(options = {}) {
 
   fillStartTimeOptions(minimumStart, latestStart);
   if (selectedDate === getBeijingDate()) {
-    elements.startTime.prepend(new Option(`现在开始（${now}）`, "now"));
+    elements.startTime.prepend(new Option("现在开始", "now"));
   }
 
   if (options.forceStart || !currentValue || !Array.from(elements.startTime.options).some((option) => option.value === currentValue)) {
@@ -277,6 +382,7 @@ function startLocalMode() {
   dataMode = "local";
   supabaseClient = null;
   bookings = loadLocalBookings();
+  elements.lastSync.textContent = "未同步到共享库";
   setStorageState("本机模式", "local");
 
   if (!hasSupabaseConfig()) {
@@ -321,6 +427,7 @@ async function fetchRemoteBookings() {
     .eq("booking_date", date)
     .order("start_time", { ascending: true });
 
+  if (date !== selectedDate) return;
   if (error) {
     syncFailed = true;
     updateSharedState();
@@ -330,7 +437,10 @@ async function fetchRemoteBookings() {
   // A newer request or a live change must win over an older snapshot.
   if (revision === bookingRevision && date === selectedDate) {
     bookings = data.map(fromSupabaseRow);
+    loadedDate = date;
     syncFailed = false;
+    markSynced();
+    reminderSnapshot(date, bookings);
     updateSharedState();
   }
 }
@@ -362,29 +472,27 @@ async function subscribeToRealtime() {
   });
 }
 
-function startPeriodicRefresh() {
-  if (refreshTimer) {
-    clearInterval(refreshTimer);
+async function refreshOnReturn() {
+  try {
+    await fetchRemoteBookings();
+    if (!remoteEditingAvailable) checkRemoteEditing();
+    render();
+  } catch (error) {
+    console.warn("Schedule refresh failed", error);
+    setStorageState("同步异常", "error");
+    scheduleRealtimeReconnect();
   }
+}
 
-  refreshTimer = window.setInterval(async () => {
+function startPeriodicRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(() => {
+    startPeriodicRefresh();
     handleBeijingDateRollover();
     syncStartTimeForActiveDate();
     render();
-    if (dataMode !== "supabase" || !supabaseClient) {
-      return;
-    }
-
-    try {
-      await fetchRemoteBookings();
-      if (!remoteEditingAvailable) checkRemoteEditing();
-      render();
-    } catch (error) {
-      console.warn("Periodic refresh failed", error);
-      setStorageState("同步异常", "error");
-      scheduleRealtimeReconnect();
-    }
-  }, REFRESH_INTERVAL_MS);
+    if (dataMode === "supabase" && supabaseClient) refreshOnReturn();
+  }, REFRESH_INTERVAL_MS - Date.now() % REFRESH_INTERVAL_MS + 100);
 }
 
 function handleBeijingDateRollover() {
@@ -394,6 +502,7 @@ function handleBeijingDateRollover() {
   }
 
   lastKnownBeijingDate = today;
+  updateDayShortcuts();
   if (!autoFollowToday) {
     return false;
   }
@@ -406,7 +515,7 @@ function handleBeijingDateRollover() {
 
 function stopRemoteTimers() {
   if (refreshTimer) {
-    clearInterval(refreshTimer);
+    clearTimeout(refreshTimer);
     refreshTimer = null;
   }
 
@@ -446,6 +555,7 @@ function scheduleRealtimeReconnect() {
 }
 
 function handleRealtimePayload(payload) {
+  reminderChanged(payload);
   if (payload.eventType === "DELETE") {
     const deletedDate = payload.old.booking_date;
     if (deletedDate && deletedDate !== selectedDate) {
@@ -468,6 +578,7 @@ function handleRealtimePayload(payload) {
   }
 
   bookingRevision++;
+  markSynced();
   render();
 }
 
@@ -529,6 +640,8 @@ function fillStartTimeOptions(startMinutes = 0, endMinutes = DAY_END - 30) {
 
 async function handleSubmit(event) {
   event.preventDefault();
+  if (elements.submitButton.disabled) return;
+  updateQuickDuration();
 
   const nextBooking = {
     id: createId(),
@@ -555,6 +668,12 @@ async function handleSubmit(event) {
       showMessage(result.message, "error");
       return;
     }
+    try {
+      localStorage.setItem(NAME_KEY, nextBooking.person);
+    } catch {
+      // Remembering a name is optional.
+    }
+    trackReminder(result.item);
   } catch (error) {
     showMessage(dataMode === "local" ? "本机保存失败，请检查浏览器存储空间。" : unconfirmedSave(warning), "error");
     return;
@@ -562,12 +681,14 @@ async function handleSubmit(event) {
     setBusy(false);
   }
 
-  selectedDate = nextBooking.date;
-  autoFollowToday = selectedDate === getBeijingDate();
-  setActiveDate(selectedDate);
-  elements.personInput.value = "";
+  if (selectedDate === nextBooking.date) {
+    expandedBenches.add(nextBooking.benchId);
+    clearQuickDuration(true);
+    setActiveDate(selectedDate);
+  }
+  elements.personInput.value = nextBooking.person;
   if (dataMode === "supabase") {
-    showMessage("预约已保存到共享预约表。", "success");
+    showMessage(`${nextBooking.start}–${nextBooking.end} 已保存到共享预约表。`, "success");
   } else {
     showMessage("仅保存在本机，其他人看不到。请联网后刷新，再提交共享预约。", "error");
   }
@@ -587,14 +708,16 @@ async function saveNewBooking(nextBooking, alreadyWarned) {
     }
 
     bookingRevision++;
-    upsertBooking(fromSupabaseRow(data));
-    return { ok: true };
+    const item = fromSupabaseRow(data);
+    if (item.date === selectedDate) upsertBooking(item);
+    markSynced();
+    return { ok: true, item };
   }
 
   const nextBookings = [...bookings, nextBooking];
   saveLocalBookings(nextBookings);
   bookings = nextBookings;
-  return { ok: true };
+  return { ok: true, item: nextBooking };
 }
 
 function validateBooking(nextBooking, startNow = false) {
@@ -664,20 +787,11 @@ function findConflict(nextBooking) {
   });
 }
 
-function hasExactBooking(nextBooking) {
-  return bookings.some((existing) => {
-    return (
-      existing.date === nextBooking.date &&
-      existing.benchId === nextBooking.benchId &&
-      existing.start === nextBooking.start &&
-      existing.end === nextBooking.end &&
-      existing.person === nextBooking.person
-    );
-  });
+async function handleDateChange(event) {
+  await changeDate(event.target.value || getBeijingDate());
 }
 
-async function handleDateChange(event) {
-  const nextDate = event.target.value || getBeijingDate();
+async function changeDate(nextDate) {
   autoFollowToday = nextDate === getBeijingDate();
   setActiveDate(nextDate);
   clearMessage();
@@ -685,6 +799,7 @@ async function handleDateChange(event) {
   if (dataMode === "supabase" && supabaseClient) {
     try {
       setStorageState("同步中", "loading");
+      render();
       await fetchRemoteBookings();
       updateSharedState();
     } catch (error) {
@@ -707,20 +822,32 @@ function render() {
     .filter((item) => item.date === selectedDate)
     .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
   const visibleBenches = getVisibleBenches();
+  const today = selectedDate === getBeijingDate();
+  const waiting = dataMode === "loading" || (dataMode === "supabase" && loadedDate !== selectedDate);
+  const now = timeToMinutes(beijingMinute());
+  updateQuickDuration();
   const slotAvailability = getSlotAvailability(dayBookings);
+  const chosenStart = selectedStartTime();
+  const chosenEnd = calculateEndTime(chosenStart, elements.durationSelect.value);
 
-  elements.scheduleGrid.innerHTML = "";
-  elements.daySummary.textContent = getDaySummary(dayBookings.length);
-  elements.bookingCount.textContent = String(dayBookings.length);
-  elements.freeCount.textContent = slotAvailability.countText;
-  elements.freeBenchList.textContent = slotAvailability.message;
-
-  visibleBenches.forEach((bench) => {
-    const benchBookings = dayBookings.filter((item) => item.benchId === bench.id);
-    elements.scheduleGrid.append(renderBench(bench, benchBookings));
-  });
-
+  const activeCount = new Set(dayBookings.filter((item) => bookingPhase(item) === "active").map((item) => item.benchId)).size;
+  elements.currentCounts.textContent = today && !waiting ? `空闲 ${benches.length - activeCount} 台 · 使用中 ${activeCount} 台` : "";
+  elements.daySummary.textContent = waiting ? "共享数据待同步" : `共 ${dayBookings.length} 条预约`;
+  elements.freeCount.textContent = waiting ? "–" : slotAvailability.countText;
+  elements.freeBenchList.textContent = waiting ? "尚未获取这一天的共享预约。" : slotAvailability.message;
+  elements.slotPreview.textContent = !chosenStart ? "今天已无可预约时段" :
+    timeToMinutes(chosenEnd) > DAY_END ? "所选时长已超出当天" : `预约时段　${chosenStart} – ${chosenEnd}`;
+  elements.scheduleGrid.replaceChildren(...visibleBenches.map((bench) => {
+    const rows = dayBookings.filter((item) => item.benchId === bench.id);
+    return renderBench(bench, rows, today, now, waiting);
+  }));
+  updateExpandLabel();
   if (elements.editDialog.open && !editSaving) updateEditPreview();
+}
+
+function updateExpandLabel() {
+  const allOpen = getVisibleBenches().every((bench) => expandedBenches.has(bench.id));
+  elements.expandAll.textContent = allOpen ? "收起全部" : "展开全部";
 }
 
 function getVisibleBenches() {
@@ -729,16 +856,6 @@ function getVisibleBenches() {
   }
 
   return benches.filter((bench) => bench.id === selectedBenchFilter);
-}
-
-function getDaySummary(count) {
-  if (selectedBenchFilter === "all") {
-    return `${formatDate(selectedDate)}，共 ${count} 条预约`;
-  }
-
-  const bench = benches.find((item) => item.id === selectedBenchFilter);
-  const label = bench ? `${bench.room} ${bench.position}` : "筛选细胞台";
-  return `${formatDate(selectedDate)}，${label}`;
 }
 
 function getSlotAvailability(dayBookings) {
@@ -790,35 +907,155 @@ function getSlotAvailability(dayBookings) {
   };
 }
 
-function renderBench(bench, benchBookings) {
+function formatMinutes(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours && `${hours}小时`, rest && `${rest}分钟`].filter(Boolean).join("") || "0分钟";
+}
+
+// Each interval is half-open. The next booking may begin at exactly our chosen end.
+function freeUntil(benchBookings, from) {
+  let until = DAY_END;
+  for (const item of benchBookings) {
+    if (timeToMinutes(item.end) <= from) continue;
+    const start = timeToMinutes(item.start);
+    if (start <= from) return from;
+    until = Math.min(until, start);
+  }
+  return until;
+}
+
+function focusBookingForm() {
+  if (!elements.personInput.value) elements.personInput.focus({ preventScroll: true });
+  document.querySelector("#bookingPanel").scrollIntoView({ block: "start" });
+}
+
+function clearQuickDuration(reset = false) {
+  const select = elements.durationSelect;
+  const custom = select.querySelector("[data-quick]");
+  if (custom && (reset || !custom.selected)) {
+    const selected = custom.selected;
+    custom.remove();
+    if (selected) select.value = "60";
+  }
+  delete select.dataset.quickEnd;
+}
+
+function updateQuickDuration() {
+  const select = elements.durationSelect;
+  if (!select.dataset.quickEnd) return;
+  const minutes = Number(select.dataset.quickEnd) - timeToMinutes(selectedStartTime());
+  if (!Number.isFinite(minutes) || minutes < 30) {
+    clearQuickDuration(true);
+    return;
+  }
+  const value = String(Math.min(60, minutes));
+  const old = select.querySelector("[data-quick]");
+  if (old && old.value !== value) old.remove();
+  if (!Array.from(select.options).some((option) => option.value === value)) {
+    const custom = new Option(formatMinutes(Number(value)), value);
+    custom.dataset.quick = "true";
+    select.add(custom, select.options[1]);
+  }
+  select.value = value;
+}
+
+function quickBook(bench) {
+  const today = getBeijingDate();
+  if (selectedDate < today) return;
+  const rows = bookings.filter((item) => item.date === selectedDate && item.benchId === bench.id);
+  const now = selectedDate === today;
+  const start = now ? timeToMinutes(beijingMinute()) : timeToMinutes(selectedStartTime() || "00:00");
+  const end = freeUntil(rows, start);
+  if (end - start < 30) {
+    showScheduleNotice("这一时段已不足 30 分钟，请重新选择。");
+    render();
+    return;
+  }
+  clearMessage();
+  clearQuickDuration(true);
+  elements.benchSelect.value = bench.id;
+  if (now) {
+    syncStartTimeForActiveDate();
+    elements.startTime.value = "now";
+  }
+  elements.durationSelect.dataset.quickEnd = String(end);
+  render();
+  focusBookingForm();
+}
+
+function renderBench(bench, rows, today, now, waiting) {
   const node = elements.benchTemplate.content.firstElementChild.cloneNode(true);
-  node.querySelector("h3").textContent = bench.room;
-  node.querySelector("p").textContent = bench.position;
-  const status = node.querySelector(".bench-status");
-  if (selectedDate === getBeijingDate()) {
-    const active = benchBookings.find((item) => bookingPhase(item) === "active");
-    status.classList.add(active ? "in-use" : "free");
-    status.textContent = active ? `使用中 · 至 ${active.end}` : "现在空闲";
-  } else {
-    status.textContent = `${benchBookings.length} 条预约`;
-  }
-
-  const timeline = node.querySelector(".timeline");
+  const toggle = node.querySelector(".bench-toggle");
+  const action = node.querySelector(".quick-book");
   const list = node.querySelector(".booking-list");
-
-  if (benchBookings.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "当前日期暂无预约";
-    list.append(empty);
-    return node;
+  const title = node.querySelector(".bench-title");
+  const status = node.querySelector(".bench-status");
+  const detail = node.querySelector(".bench-detail");
+  const fullName = `${bench.room} ${bench.position}`;
+  title.textContent = bench.room.replace("细胞房", "") + " · " + bench.position;
+  title.title = fullName;
+  node.querySelector(".bench-count").textContent = `${rows.length} 条预约`;
+  const active = rows.find((item) => bookingPhase(item) === "active");
+  const past = selectedDate < getBeijingDate();
+  const from = today ? now : timeToMinutes(selectedStartTime() || "00:00");
+  const until = freeUntil(rows, from);
+  const minutes = until - from;
+  const available = !waiting && !past && minutes >= 30;
+  if (waiting) {
+    node.querySelector(".bench-count").textContent = "待同步";
+    status.textContent = "空闲情况未知";
+    action.disabled = true;
+    toggle.disabled = true;
+  } else if (past) {
+    status.textContent = "历史预约";
+    detail.textContent = rows.length ? "查看使用记录" : "当日无预约";
+  } else if (active) {
+    status.classList.add("in-use");
+    status.textContent = `使用中 · 至 ${active.end}`;
+    detail.textContent = active.person;
+    detail.title = active.person;
+  } else if (today) {
+    status.classList.add("free");
+    status.textContent = `空闲至 ${minutesToTime(until)}`;
+    detail.textContent = minutes >= 30 ? `还可用 ${formatMinutes(minutes)}` : `仅剩 ${minutes} 分钟`;
+  } else {
+    status.classList.add(available ? "free" : "in-use");
+    status.textContent = available ? (rows.length ? "可预约" : "全天空闲") : "当前选择不可约";
+    detail.textContent = available ? `${minutesToTime(from)}–${minutesToTime(until)}` : "请查看其他时段";
   }
-
-  benchBookings.forEach((item) => {
+  const timeline = node.querySelector(".timeline");
+  if (today) timeline.style.setProperty("--now", `${now / DAY_END * 100}%`);
+  rows.forEach((item) => {
     timeline.append(renderTimelineBlock(item, bench));
     list.append(renderBookingItem(item));
   });
-
+  if (!rows.length) {
+    const empty = document.createElement("p");
+    empty.className = "empty-state";
+    empty.textContent = waiting ? "尚未获取这一天的预约。" : "当前日期暂无预约";
+    list.append(empty);
+  }
+  list.id = "bookings-" + bench.id;
+  toggle.setAttribute("aria-controls", list.id);
+  toggle.setAttribute("aria-label", `${fullName}，${status.textContent}，${detail.textContent}，${rows.length} 条预约，展开或收起`);
+  function applyExpanded() {
+    const open = expandedBenches.has(bench.id);
+    toggle.setAttribute("aria-expanded", String(open));
+    node.classList.toggle("expanded", open);
+    list.hidden = !open;
+    action.textContent = available ? (today ? "立即预约" : "预约此台") : (open ? "收起明细" : "查看预约");
+  }
+  function toggleList() {
+    if (expandedBenches.has(bench.id)) expandedBenches.delete(bench.id);
+    else expandedBenches.add(bench.id);
+    applyExpanded();
+    updateExpandLabel();
+  }
+  applyExpanded();
+  action.classList.add(available ? "book-now" : "view-bookings");
+  action.addEventListener("click", available ? () => quickBook(bench) : toggleList);
+  toggle.addEventListener("click", toggleList);
   return node;
 }
 
@@ -833,11 +1070,6 @@ function renderTimelineBlock(item, bench) {
   block.style.width = `max(1px, ${width.toFixed(3)}%)`;
   block.style.setProperty("--block-color", bench.color);
   block.title = `${item.person} ${item.start}-${item.end}`;
-  const label = document.createElement("span");
-  label.textContent = item.person;
-  const times = document.createElement("span");
-  times.textContent = `${item.start}-${item.end}`;
-  block.append(label, times);
   return block;
 }
 
@@ -845,6 +1077,7 @@ function renderBookingItem(item) {
   const node = elements.bookingTemplate.content.firstElementChild.cloneNode(true);
   node.querySelector(".booking-time").textContent = `${item.start}-${item.end}`;
   node.querySelector(".booking-person").textContent = item.person;
+  bindReminderButton(node.querySelector(".reminder-booking"), item);
   const editButton = node.querySelector(".edit-booking");
   if (bookingPhase(item) === "ended" || (dataMode === "supabase" && !remoteEditingAvailable)) {
     editButton.remove();
@@ -949,7 +1182,7 @@ async function handleEditSubmit(event) {
   if (warning && !window.confirm(warning)) return;
 
   editSaving = true;
-  elements.saveEdit.disabled = elements.cancelEdit.disabled = elements.finishNow.disabled = true;
+  elements.saveEdit.disabled = elements.cancelEdit.disabled = elements.finishNow.disabled = elements.extendBooking.disabled = true;
   elements.editStart.disabled = elements.editEnd.disabled = true;
   elements.saveEdit.textContent = "保存中…";
   try {
@@ -977,6 +1210,7 @@ async function handleEditSubmit(event) {
         return;
       }
       saved = fromSupabaseRow(data);
+      markSynced();
     } else {
       saveLocalBookings(bookings.map((item) => item.id === original.id ? updated : item));
     }
@@ -987,6 +1221,7 @@ async function handleEditSubmit(event) {
       bookingRevision++;
       upsertBooking(saved);
     }
+    reminderChanged({ new: { ...toSupabaseRow(saved), id: saved.id, created_at: saved.createdAt } });
     elements.editDialog.close();
     render();
     const confirmation = dataMode === "supabase" ? "已保存到共享预约表" : "仅保存在本机，其他人看不到";
@@ -998,44 +1233,11 @@ async function handleEditSubmit(event) {
     showEditMessage(dataMode === "local" ? "本机保存失败，请检查浏览器存储空间。" : unconfirmedSave(warning), "error");
   } finally {
     editSaving = false;
-    elements.saveEdit.disabled = elements.cancelEdit.disabled = elements.finishNow.disabled = false;
+    elements.saveEdit.disabled = elements.cancelEdit.disabled = elements.finishNow.disabled = elements.extendBooking.disabled = false;
     elements.editEnd.disabled = false;
     elements.editStart.disabled = bookingPhase(original) !== "future";
     elements.saveEdit.textContent = "保存修改";
   }
-}
-
-async function deleteBooking(id) {
-  const target = bookings.find((item) => item.id === id);
-  if (!target) {
-    return;
-  }
-
-  const confirmed = window.confirm(`删除 ${target.person} 的 ${target.start}-${target.end} 预约？`);
-  if (!confirmed) {
-    return;
-  }
-
-  setBusy(true);
-
-  if (dataMode === "supabase") {
-    const { error } = await supabaseClient.from(TABLE_NAME).delete().eq("id", id);
-    setBusy(false);
-
-    if (error) {
-      showMessage(mapDatabaseError(error), "error");
-      return;
-    }
-  } else {
-    bookings = bookings.filter((item) => item.id !== id);
-    saveLocalBookings();
-    setBusy(false);
-  }
-
-  bookingRevision++;
-  bookings = bookings.filter((item) => item.id !== id);
-  showMessage("预约已删除。", "success");
-  render();
 }
 
 async function copyCurrentDay() {
@@ -1063,10 +1265,10 @@ async function copyCurrentDay() {
   const text = lines.join("\n").trim();
   try {
     await navigator.clipboard.writeText(text);
-    showMessage("当前日期预约已复制。", "success");
+    showScheduleNotice("已复制当天预约表。");
   } catch (error) {
     console.warn("Clipboard failed", error);
-    showMessage("浏览器未允许复制，可以手动选中页面内容复制。", "error");
+    showScheduleNotice("浏览器未允许复制，请手动选中页面内容复制。");
   }
 }
 
@@ -2221,6 +2423,8 @@ function formatCreatedAt(value) {
 }
 
 function setStorageState(text, state) {
+  elements.scheduleGrid.dataset.connection = state;
+  elements.currentCounts.hidden = state === "loading" || state === "error" || (state === "local" && hasSupabaseConfig());
   elements.storageState.textContent = text;
   elements.storageState.className = `storage-pill ${state}`;
   const notices = {
